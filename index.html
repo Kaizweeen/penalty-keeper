@@ -1,0 +1,684 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPOT KICK — Keeper Mode</title>
+<style>
+  :root{
+    --bg0:#0b0d1e; --bg1:#161a36; --panel:#12152b;
+    --ink:#e8ecff; --amber:#ffd23f; --cyan:#3ce0ff; --green:#39d353; --red:#ff425e;
+    --frame:#1c2140;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:
+      radial-gradient(120% 80% at 50% 0%, #26305e 0%, transparent 55%),
+      linear-gradient(180deg,var(--bg0),#05060f);
+    min-height:100%; display:flex; align-items:center; justify-content:center;
+    padding:clamp(8px,2vw,22px);
+    font-family:"Courier New",monospace; color:var(--ink);
+    overflow-x:hidden;
+  }
+  .cab{ width:min(600px,100%); display:flex; flex-direction:column; gap:10px;}
+  .marquee{ text-align:center; letter-spacing:.22em; font-weight:700;
+    font-size:12px; color:var(--cyan); text-transform:uppercase;
+    text-shadow:0 0 8px rgba(60,224,255,.4);}
+  .marquee b{color:var(--amber)}
+
+  .screen{
+    position:relative; width:100%; aspect-ratio:224/176;
+    border-radius:12px; overflow:hidden;
+    background:#05060f;
+    border:3px solid #05070f;
+    box-shadow:0 0 0 3px #2a2f55, 0 0 0 6px #0a0c1a,
+      0 18px 40px rgba(0,0,0,.55), inset 0 0 60px rgba(0,0,0,.6);
+  }
+  canvas#game{ position:absolute; inset:0; width:100%; height:100%;
+    image-rendering:pixelated; image-rendering:crisp-edges; display:block;}
+
+  /* dive-zone hit buttons (positioned over the goal via JS %) */
+  .zbtn{
+    position:absolute; border:0; background:transparent; padding:0; margin:0;
+    cursor:pointer; border-radius:3px; z-index:3;
+    outline:2px dashed transparent; outline-offset:-3px;
+    transition:background .05s, outline-color .05s;
+  }
+  .screen[data-open="1"] .zbtn:hover,
+  .screen[data-open="1"] .zbtn:focus-visible{
+    background:rgba(60,224,255,.14); outline-color:var(--cyan);
+  }
+  .zbtn.pick{ background:rgba(255,210,63,.22)!important; outline:2px solid var(--amber)!important;}
+  .screen:not([data-open="1"]) .zbtn{ cursor:default; }
+
+  /* centered overlay buttons (start / again) */
+  .ovl{ position:absolute; inset:0; display:none; place-items:center; z-index:5;}
+  .ovl.show{ display:grid;}
+  .press{
+    font-family:"Courier New",monospace; font-weight:700; letter-spacing:.12em;
+    text-transform:uppercase; cursor:pointer; color:#08111f;
+    background:linear-gradient(180deg,#ffe680,#ffc21f);
+    border:0; border-radius:4px; padding:10px 20px; font-size:14px;
+    box-shadow:0 4px 0 #a97400, 0 8px 14px rgba(0,0,0,.4);
+    image-rendering:pixelated;
+  }
+  .press:active{ transform:translateY(3px); box-shadow:0 1px 0 #a97400;}
+  .press:focus-visible{ outline:3px solid #fff; outline-offset:3px;}
+
+  .keys{ text-align:center; font-size:11px; color:#8b93c4; letter-spacing:.08em;
+    text-transform:uppercase;}
+  .keys kbd{ background:#1b2043; border:1px solid #333c6b; border-bottom-width:2px;
+    border-radius:3px; padding:1px 5px; color:var(--ink); font-family:inherit;}
+</style>
+</head>
+<body>
+<div class="cab">
+  <div class="marquee"><b>SPOT&nbsp;KICK</b> &nbsp;·&nbsp; KEEPER MODE &nbsp;·&nbsp; READ THE STRIKER</div>
+
+  <div class="screen" id="screen" data-open="0">
+    <canvas id="game" width="224" height="176"></canvas>
+    <!-- zone buttons injected here -->
+    <div class="ovl" id="ovlStart"><button class="press" id="btnStart">▶ Kick&nbsp;Off</button></div>
+    <div class="ovl" id="ovlEnd"><button class="press" id="btnAgain">↺ Play&nbsp;Again</button></div>
+  </div>
+
+  <div class="keys">
+    Dive: click a zone &nbsp;·&nbsp; or keys <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd><kbd>5</kbd> &nbsp;·&nbsp; watch his <b style="color:var(--amber)">hips</b>, not his head
+  </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+
+/* ============================ CONSTANTS ============================ */
+const W=224, H=176, TOTAL=10;
+const cv=document.getElementById("game"), ctx=cv.getContext("2d");
+ctx.imageSmoothingEnabled=false;
+const reduce=matchMedia("(prefers-reduced-motion:reduce)").matches;
+
+const PAL={
+  skyTop:"#0c1030", skyBot:"#242c5c", floods:"#fff6c8",
+  crowd0:"#191d3a", crowd1:"#23284c",
+  grass0:"#2f9c46", grass1:"#278a3c", grass2:"#1f7a34", line:"#d7ecdc",
+  postL:"#f2f5ff", post:"#d6ddf0", postSh:"#aab3d4", net:"#5b67a0",
+  ball:"#f6f8ff", ballSh:"#c3cbe0", ballDot:"#12162e",
+  kSkin:"#e8a06a", kHair:"#3a2a1e", kShirt:"#e23b57", kShirtSh:"#b02742",
+  kShort:"#f2f5ff", kSock:"#20244c", kBoot:"#141428",
+  gShirt:"#18c6b0", gShirtSh:"#0f9585", gShort:"#101636", gGlove:"#ffd23f", gSkin:"#e8a06a",
+  shadow:"rgba(4,6,16,.35)",
+  amber:"#ffd23f", cyan:"#3ce0ff", green:"#39d353", red:"#ff425e", white:"#eef2ff", dim:"#7f88bd"
+};
+
+/* zones: 0 LH, 1 LL, 2 C, 3 RH, 4 RL  (logical rects inside goal mouth) */
+const ZONES=[
+  {id:"LH",x:52 ,y:32,w:40,h:22},
+  {id:"LL",x:52 ,y:54,w:40,h:22},
+  {id:"C" ,x:92 ,y:32,w:40,h:44},
+  {id:"RH",x:132,y:32,w:40,h:22},
+  {id:"RL",x:132,y:54,w:40,h:22},
+];
+ZONES.forEach(z=>{ z.cx=z.x+z.w/2; z.cy=z.y+z.h/2; });
+const ADJ={0:[1,2],1:[0,2],2:[0,1,3,4],3:[4,2],4:[3,2]};
+const GOAL={x:49,y:26,w:126,h:52};       // frame outer
+const SPOT={x:112,y:120};
+
+/* ============================ BITMAP FONT (5x7) ============================ */
+const F=(function(){
+  const g={
+  "A":["01110","10001","10001","11111","10001","10001","10001"],
+  "B":["11110","10001","10001","11110","10001","10001","11110"],
+  "C":["01110","10001","10000","10000","10000","10001","01110"],
+  "D":["11110","10001","10001","10001","10001","10001","11110"],
+  "E":["11111","10000","10000","11110","10000","10000","11111"],
+  "F":["11111","10000","10000","11110","10000","10000","10000"],
+  "G":["01110","10001","10000","10111","10001","10001","01111"],
+  "H":["10001","10001","10001","11111","10001","10001","10001"],
+  "I":["11111","00100","00100","00100","00100","00100","11111"],
+  "J":["00111","00010","00010","00010","00010","10010","01100"],
+  "K":["10001","10010","10100","11000","10100","10010","10001"],
+  "L":["10000","10000","10000","10000","10000","10000","11111"],
+  "M":["10001","11011","10101","10101","10001","10001","10001"],
+  "N":["10001","11001","10101","10011","10001","10001","10001"],
+  "O":["01110","10001","10001","10001","10001","10001","01110"],
+  "P":["11110","10001","10001","11110","10000","10000","10000"],
+  "Q":["01110","10001","10001","10001","10101","10010","01101"],
+  "R":["11110","10001","10001","11110","10100","10010","10001"],
+  "S":["01111","10000","10000","01110","00001","00001","11110"],
+  "T":["11111","00100","00100","00100","00100","00100","00100"],
+  "U":["10001","10001","10001","10001","10001","10001","01110"],
+  "V":["10001","10001","10001","10001","10001","01010","00100"],
+  "W":["10001","10001","10001","10101","10101","11011","10001"],
+  "X":["10001","10001","01010","00100","01010","10001","10001"],
+  "Y":["10001","10001","01010","00100","00100","00100","00100"],
+  "Z":["11111","00001","00010","00100","01000","10000","11111"],
+  "0":["01110","10011","10101","11001","10001","10001","01110"],
+  "1":["00100","01100","00100","00100","00100","00100","01110"],
+  "2":["01110","10001","00001","00110","01000","10000","11111"],
+  "3":["11111","00010","00100","00010","00001","10001","01110"],
+  "4":["00010","00110","01010","10010","11111","00010","00010"],
+  "5":["11111","10000","11110","00001","00001","10001","01110"],
+  "6":["00110","01000","10000","11110","10001","10001","01110"],
+  "7":["11111","00001","00010","00100","01000","01000","01000"],
+  "8":["01110","10001","10001","01110","10001","10001","01110"],
+  "9":["01110","10001","10001","01111","00001","00010","01100"],
+  " ":["00000","00000","00000","00000","00000","00000","00000"],
+  "!":["00100","00100","00100","00100","00100","00000","00100"],
+  ".":["00000","00000","00000","00000","00000","00000","00100"],
+  ",":["00000","00000","00000","00000","00000","00100","01000"],
+  "-":["00000","00000","00000","11111","00000","00000","00000"],
+  ":":["00000","00100","00000","00000","00000","00100","00000"],
+  "/":["00001","00010","00010","00100","01000","01000","10000"],
+  "'":["00100","00100","00100","00000","00000","00000","00000"],
+  "?":["01110","10001","00001","00110","00100","00000","00100"],
+  "<":["00010","00100","01000","10000","01000","00100","00010"],
+  ">":["01000","00100","00010","00001","00010","00100","01000"],
+  "x":["00000","00000","10001","01010","00100","01010","10001"],
+  };
+  return g;
+})();
+function textW(str,sc){ return str.length*(6*sc) - sc; }
+function drawText(str,x,y,sc,color,align){
+  str=String(str).toUpperCase();
+  if(align==="center") x-=textW(str,sc)/2;
+  else if(align==="right") x-=textW(str,sc);
+  ctx.fillStyle=color;
+  let cx=Math.round(x);
+  for(const ch of str){
+    const gl=F[ch]||F[" "];
+    for(let r=0;r<7;r++){ const row=gl[r];
+      for(let c=0;c<5;c++){ if(row[c]==="1") ctx.fillRect(cx+c*sc, Math.round(y)+r*sc, sc, sc); }
+    }
+    cx+=6*sc;
+  }
+}
+
+/* ============================ SPRITE / SCENE ============================ */
+function rect(x,y,w,h,c){ ctx.fillStyle=c; ctx.fillRect(x|0,y|0,Math.ceil(w),Math.ceil(h)); }
+
+function drawBackground(t){
+  // sky
+  const sg=ctx.createLinearGradient(0,0,0,60); sg.addColorStop(0,PAL.skyTop); sg.addColorStop(1,PAL.skyBot);
+  ctx.fillStyle=sg; ctx.fillRect(0,0,W,60);
+  // floodlights
+  for(const fx of [24,W-24]){
+    rect(fx-1,4,2,10,"#4a5386"); rect(fx-7,0,14,5,"#2b3160");
+    for(let i=0;i<3;i++) rect(fx-6+i*5,1,3,3,PAL.floods);
+  }
+  // crowd band
+  for(let y=14;y<40;y+=2){
+    for(let x=0;x<W;x+=2){
+      const n=(x*7+y*13)%5;
+      rect(x,y,2,2, n===0?PAL.crowd1:PAL.crowd0);
+    }
+  }
+  // occasional bright supporters
+  for(let i=0;i<40;i++){
+    const x=(i*53+7)%W, y=16+((i*29)%20);
+    const cols=[PAL.amber,PAL.cyan,PAL.red,PAL.white];
+    rect(x,y,1,1, cols[i%4]);
+  }
+  // pitch
+  const pg=ctx.createLinearGradient(0,38,0,H); pg.addColorStop(0,PAL.grass2); pg.addColorStop(1,PAL.grass0);
+  ctx.fillStyle=pg; ctx.fillRect(0,38,W,H-38);
+  // mowing stripes (perspective)
+  for(let i=0;i<7;i++){
+    const y=40+i*2; const band=(i%2===0)?PAL.grass1:PAL.grass0;
+    rect(0,y,W,2,band);
+  }
+  for(let y=54;y<H;y+=4){ rect(0,y,W, (((y/4)|0)%2)?3:1, (((y/4)|0)%2)?PAL.grass1:PAL.grass2); }
+  // penalty box + arc + spot
+  ctx.fillStyle=PAL.line;
+  rect(30,44,W-60,1,PAL.line); rect(30,44,1,26,PAL.line); rect(W-31,44,1,26,PAL.line);
+  rect(72,70,W-144,1,PAL.line);
+  // spot
+  rect(SPOT.x-1,SPOT.y-1,2,2,PAL.line);
+}
+
+function drawGoal(chosen,inputOpen,t){
+  // net
+  ctx.fillStyle=PAL.net;
+  for(let x=GOAL.x+3;x<GOAL.x+GOAL.w-2;x+=6) ctx.fillRect(x,GOAL.y+3,1,GOAL.h-4);
+  for(let y=GOAL.y+3;y<GOAL.y+GOAL.h-1;y+=6) ctx.fillRect(GOAL.x+3,y,GOAL.w-6,1);
+  // frame (posts + bar)
+  rect(GOAL.x,GOAL.y,GOAL.w,3,PAL.postSh);          // crossbar shadow
+  rect(GOAL.x,GOAL.y,GOAL.w,2,PAL.postL);           // crossbar
+  rect(GOAL.x,GOAL.y,3,GOAL.h,PAL.postSh); rect(GOAL.x,GOAL.y,2,GOAL.h,PAL.postL);
+  rect(GOAL.x+GOAL.w-3,GOAL.y,3,GOAL.h,PAL.postSh); rect(GOAL.x+GOAL.w-2,GOAL.y,2,GOAL.h,PAL.postL);
+  // zone dividers (faint) while aiming
+  if(inputOpen){
+    ctx.fillStyle="rgba(60,224,255,.25)";
+    ctx.fillRect(92,GOAL.y+3,1,GOAL.h-4); ctx.fillRect(132,GOAL.y+3,1,GOAL.h-4);
+    ctx.fillRect(52,54,40,1); ctx.fillRect(132,54,40,1);
+  }
+  // highlight chosen
+  if(chosen!=null){
+    const z=ZONES[chosen];
+    const blink=(Math.floor(t/120)%2)?0.55:0.3;
+    ctx.fillStyle="rgba(255,210,63,"+blink+")";
+    ctx.fillRect(z.x,z.y,z.w,z.h);
+    ctx.fillStyle=PAL.amber;
+    ctx.fillRect(z.x,z.y,z.w,1); ctx.fillRect(z.x,z.y+z.h-1,z.w,1);
+    ctx.fillRect(z.x,z.y,1,z.h); ctx.fillRect(z.x+z.w-1,z.y,1,z.h);
+  }
+}
+
+/* keeper facing camera; pose = {dx,dy,frame} frame: 'idle'|'LH'|'LL'|'C'|'RH'|'RL' */
+function drawKeeper(pose,progress){
+  const homeX=112, homeY=64;               // hips home (in goal)
+  let x=homeX, y=homeY, arm="up", lean=0, crouch=0, spread=0;
+  if(pose && pose!=="idle"){
+    const z=ZONES[["LH","LL","C","RH","RL"].indexOf(pose)];
+    const tx=z.cx, ty=z.cy+8;
+    x=homeX+(tx-homeX)*progress;
+    y=homeY+(ty-homeY)*progress*0.6;
+    const side = pose[0]==="L"?-1: pose[0]==="R"?1:0;
+    lean=side* (10*progress);
+    spread=progress;
+    arm = pose[1]==="H"?"high":(pose==="C"?"mid":"low");
+  }
+  // shadow
+  ctx.fillStyle=PAL.shadow; ctx.beginPath();
+  ctx.fillRect(x-8, homeY+12, 16, 3);
+  // legs
+  const legY=y+6;
+  rect(x-4+lean*0.3, legY, 3, 8, PAL.gShort);
+  rect(x+1+lean*0.3, legY, 3, 8, PAL.gShort);
+  rect(x-4+lean*0.3, legY+8, 3, 2, PAL.kBoot);
+  rect(x+1+lean*0.3, legY+8, 3, 2, PAL.kBoot);
+  // body
+  rect(x-5+lean, y-8, 10, 14, PAL.gShirtSh);
+  rect(x-5+lean, y-8, 8, 14, PAL.gShirt);
+  // head
+  rect(x-3+lean, y-14, 6, 6, PAL.gSkin);
+  rect(x-3+lean, y-15, 6, 2, PAL.kHair);
+  // arms + gloves depending on pose
+  const ax=x+lean;
+  if(arm==="high"){
+    const d = pose[0]==="L"?-1:1;
+    rect(ax+ (d<0?-9:6), y-14, 4, 10, PAL.gShirt);
+    rect(ax+ (d<0?-11:8), y-16, 4, 4, PAL.gGlove);
+    rect(ax+ (d<0?6:-9), y-8, 4, 8, PAL.gShirt);
+    rect(ax+ (d<0?7:-10), y+0, 4, 4, PAL.gGlove);
+  } else if(arm==="low"){
+    const d = pose[0]==="L"?-1:1;
+    rect(ax+ (d<0?-11:8), y+2, 4, 8, PAL.gShirt);
+    rect(ax+ (d<0?-13:10), y+8, 4, 4, PAL.gGlove);
+    rect(ax+ (d<0?7:-9), y+2, 4, 6, PAL.gShirt);
+    rect(ax+ (d<0?8:-10), y+6, 4, 4, PAL.gGlove);
+  } else if(arm==="mid"){
+    rect(ax-10, y-4, 4, 6, PAL.gShirt); rect(ax-12, y-2,4,4,PAL.gGlove);
+    rect(ax+6 , y-4, 4, 6, PAL.gShirt); rect(ax+8 , y-2,4,4,PAL.gGlove);
+  } else { // idle: gloves up ready
+    rect(ax-9, y-10, 4, 6, PAL.gShirt); rect(ax-11, y-12,4,4,PAL.gGlove);
+    rect(ax+5, y-10, 4, 6, PAL.gShirt); rect(ax+7, y-12,4,4,PAL.gGlove);
+  }
+}
+
+/* kicker, back view; params drive the TELL */
+function drawKicker(cx, footY, p){
+  const {lean=0, backlift=0, stride=0, strike=false, headFake=0, num="9", plant=false}=p;
+  // shadow
+  ctx.fillStyle=PAL.shadow; ctx.fillRect(cx-9, footY-2, 18, 3);
+  const hipY=footY-20, shY=footY-34;
+  // legs
+  if(strike){
+    // plant leg down, kicking leg swung forward-up toward ball
+    rect(cx-6+lean*0.4, hipY, 4, 20, PAL.kSock); rect(cx-6+lean*0.4, footY-2,4,3,PAL.kBoot);
+    rect(cx+2, hipY, 4, 10, PAL.kSock);
+    rect(cx+3, hipY-6, 4, 8, PAL.kSock); rect(cx+3, hipY-9,4,3,PAL.kBoot);
+  } else if(plant){
+    // plant foot to a side, kicking foot lifted behind by backlift
+    const ps=(lean>=0)?-1:1; // plant opposite to lean
+    rect(cx+ps*5, hipY, 4, 20, PAL.kSock); rect(cx+ps*5, footY-2,4,3,PAL.kBoot);   // plant leg
+    const kfx=cx-ps*3;
+    rect(kfx, hipY, 4, 14-backlift*0.4, PAL.kSock);
+    rect(kfx-1, hipY+ (14-backlift), 5,3, PAL.kBoot);   // raised boot (higher = smaller y? we lift by reducing)
+  } else {
+    // running stride
+    const s=Math.sin(stride)*5;
+    rect(cx-5, hipY, 4, 18-Math.max(0,s), PAL.kSock); rect(cx-5, hipY+18-Math.max(0,s),4,3,PAL.kBoot);
+    rect(cx+1, hipY, 4, 18-Math.max(0,-s), PAL.kSock); rect(cx+1, hipY+18-Math.max(0,-s),4,3,PAL.kBoot);
+  }
+  // shorts
+  rect(cx-6+lean*0.5, hipY-4, 12, 7, PAL.kShort);
+  // torso (leans horizontally = the honest tell)
+  const tx=cx+lean;
+  rect(tx-6, shY, 12, hipY-shY+2, PAL.kShirtSh);
+  rect(tx-6, shY, 10, hipY-shY+2, PAL.kShirt);
+  // jersey number on back
+  drawText(num, tx-2, shY+3, 1, PAL.white);
+  // arms swing for balance (opposite lean when planting)
+  const armOut=plant?6:3;
+  rect(tx-8-(lean<0?armOut:0), shY+2, 3, 9, PAL.kShirt); rect(tx-8-(lean<0?armOut:0), shY+11,3,3,PAL.kSkin);
+  rect(tx+5+(lean>0?armOut:0), shY+2, 3, 9, PAL.kShirt); rect(tx+5+(lean>0?armOut:0), shY+11,3,3,PAL.kSkin);
+  // head (headFake shifts opposite hips to deceive)
+  const hx=tx+headFake;
+  rect(hx-3, shY-7, 6, 7, PAL.kSkin);
+  rect(hx-3, shY-8, 6, 3, PAL.kHair);
+  rect(hx-3, shY-7, 6, 1, PAL.kHair);
+}
+
+function drawBall(x,y,r,spin){
+  ctx.fillStyle=PAL.ballSh; ctx.beginPath();
+  ctx.fillRect(x-r, y-r+1, r*2, r*2);
+  ctx.fillStyle=PAL.ball; ctx.fillRect(x-r, y-r, r*2-1, r*2-1);
+  // spots (rotate by spin)
+  const s=Math.floor(spin)%4;
+  ctx.fillStyle=PAL.ballDot;
+  const pts=[[0,-1],[ -1,1],[1,1]];
+  const rot=pts.map(([px,py])=>{
+    const a=s*Math.PI/2; return [Math.round((px*Math.cos(a)-py*Math.sin(a))*r*0.5), Math.round((px*Math.sin(a)+py*Math.cos(a))*r*0.5)];
+  });
+  rot.forEach(([dx,dy])=>{ if(r>=3) ctx.fillRect(x+dx, y+dy, 1,1); });
+  if(r>=4) ctx.fillRect(x, y, 1,1);
+}
+
+/* CRT scanlines + vignette overlay */
+function drawCRT(){
+  ctx.fillStyle="rgba(0,0,0,0.12)";
+  for(let y=0;y<H;y+=2) ctx.fillRect(0,y,W,1);
+  // vignette corners
+  ctx.fillStyle="rgba(0,0,0,0.10)";
+  ctx.fillRect(0,0,W,3); ctx.fillRect(0,H-3,W,3);
+  ctx.fillRect(0,0,3,H); ctx.fillRect(W-3,0,3,H);
+}
+
+/* ============================ GAME STATE ============================ */
+const G={
+  state:"title", stateT:0, kick:0,
+  saves:0, goals:0, streak:0, best:0,
+  target:null, chosen:null, inputOpen:false,
+  results:[],           // 's' | 'g'
+  // per-kick animation params
+  runupDur:1400, tellMag:1, fakeChance:0,
+  ballPos:{x:SPOT.x,y:SPOT.y,r:5}, spin:0,
+  keeperPose:"idle", keeperProg:0,
+  verdict:null, shake:0,
+  headFake:0,
+  confetti:[],
+  flashMsg:"", flashCol:PAL.amber,
+};
+let RNG=Math.random;
+
+function targetPose(){
+  // returns tell params for current target at plant (fully expressed)
+  const z=ZONES[G.target];
+  const side = z.id[0]==="L"?-1 : z.id[0]==="R"?1 : 0;
+  const high = z.id[1]==="H";
+  const lean = side * (9*G.tellMag) + (side===0? (RNG()<.5?-1:1)*1 : 0);
+  const backlift = (z.id==="C"? 7 : (high? 12 : 5)) * (0.6+0.4*G.tellMag);
+  // head fake: at high difficulty head leans opposite the hips
+  const doFake = RNG()<G.fakeChance && side!==0;
+  const headFake = doFake ? -Math.sign(lean)*3 : Math.sign(lean)*1;
+  return {lean, backlift, side, high, headFake};
+}
+let POSE=null;
+
+function startKick(){
+  G.chosen=null; G.verdict=null; G.keeperPose="idle"; G.keeperProg=0;
+  G.ballPos={x:SPOT.x,y:SPOT.y,r:5}; G.spin=0; G.flashMsg="";
+  // difficulty ramp
+  const f=G.kick/(TOTAL-1);
+  G.runupDur=(reduce?1900:1500) - f*(reduce?600:800);
+  G.tellMag=1 - f*0.45;
+  G.fakeChance=f*0.6;
+  G.target = Math.floor(RNG()*5);
+  POSE=targetPose();
+  setState("ready");
+}
+function setState(s){ G.state=s; G.stateT=0;
+  if(s==="ready"){ G.flashMsg="READ HIM!"; G.flashCol=PAL.cyan; }
+  if(s==="runup"){ G.inputOpen=true; screen.dataset.open="1"; }
+  else { G.inputOpen=false; screen.dataset.open="0"; }
+}
+
+function commit(zone){
+  if(!G.inputOpen) return;
+  G.chosen=zone;
+  syncZoneBtns();
+}
+function resolve(){
+  const chosen=G.chosen, target=G.target;
+  let save=false, lucky=false;
+  if(chosen===target) save=true;
+  else if(chosen!=null && ADJ[chosen].includes(target)) { lucky=RNG()<0.15; save=lucky; }
+  if(save){ G.saves++; G.streak++; G.best=Math.max(G.best,G.streak);
+    G.flashMsg=lucky?"FINGERTIPS!":"SAVE!"; G.flashCol=PAL.green; G.verdict="save"; }
+  else { G.goals++; G.streak=0; G.flashMsg="GOAL!"; G.flashCol=PAL.red; G.verdict="goal";
+    G.shake=reduce?0:6; }
+  G.results.push(save?"s":"g");
+  // keeper dives to chosen (or center if none)
+  G.keeperPose = chosen!=null ? ZONES[chosen].id : "C";
+}
+
+/* ============================ UPDATE ============================ */
+function update(dt){
+  G.stateT+=dt;
+  if(G.shake>0) G.shake=Math.max(0,G.shake-dt*0.02);
+  switch(G.state){
+    case "ready":
+      if(G.stateT> (reduce?900:650)) setState("runup");
+      break;
+    case "runup":
+      if(G.stateT>=G.runupDur) setState("strike");
+      break;
+    case "strike":
+      // lock input, launch ball, keeper commits
+      if(G.stateT>=140){
+        resolve();
+        // set flight
+        const z=ZONES[G.target];
+        G._flight={sx:SPOT.x,sy:SPOT.y, ex:z.cx, ey:z.cy, high:z.id[1]==="H"};
+        setState("flight");
+      }
+      break;
+    case "flight":{
+      const dur=reduce?260:460;
+      const p=Math.min(1,G.stateT/dur);
+      G.keeperProg=Math.min(1,G.stateT/(dur*0.8));
+      const fl=G._flight;
+      let bx=fl.sx+(fl.ex-fl.sx)*p;
+      let by=fl.sy+(fl.ey-fl.sy)*p;
+      if(fl.high) by-=Math.sin(p*Math.PI)*8;    // little loft
+      const r=5-2*p;
+      // save deflection near arrival
+      if(G.verdict==="save" && p>0.7){
+        const d=(G.chosen!=null && ZONES[G.chosen].id[0]==="R")?1:-1;
+        bx+=d*(p-0.7)*70; by-=(p-0.7)*30;
+      }
+      G.ballPos={x:bx,y:by,r:Math.max(2,r)}; G.spin+=dt*0.03;
+      if(p>=1) setState("result");
+      break;
+    }
+    case "result":
+      if(G.stateT> (reduce?1100:1500)){
+        G.kick++;
+        if(G.kick>=TOTAL) endGame();
+        else startKick();
+      }
+      break;
+    case "over":
+      G.confetti.forEach(c=>{ c.x+=c.vx; c.y+=c.vy; c.vy+=0.08; c.r+=c.vr; });
+      G.confetti=G.confetti.filter(c=>c.y<H+6);
+      break;
+  }
+  render();
+}
+
+function endGame(){
+  setState("over");
+  ovlEnd.classList.add("show");
+  const win=G.saves>G.goals;
+  if(win && !reduce){
+    const cols=[PAL.amber,PAL.cyan,PAL.green,PAL.red,PAL.white];
+    for(let i=0;i<70;i++) G.confetti.push({
+      x:RNG()*W, y:-RNG()*40, vx:-1+RNG()*2, vy:0.5+RNG()*1.5, r:RNG()*6,
+      vr:0.1, s:1+((RNG()*2)|0), c:cols[i%cols.length]});
+  }
+}
+
+/* ============================ RENDER ============================ */
+function render(){
+  const sx=(G.shake>1)?((RNG()*2-1)*1.2|0):0;
+  const sy=(G.shake>1)?((RNG()*2-1)*1.2|0):0;
+  ctx.save(); ctx.translate(sx,sy);
+  const t=performance.now();
+
+  drawBackground(t);
+  drawGoal(G.chosen, G.inputOpen, t);
+
+  // keeper (behind ball, in goal) -- draw before kicker so kicker overlaps in foreground
+  if(G.state==="flight"||G.state==="result"||G.state==="over")
+    drawKeeper(G.keeperPose, G.keeperProg);
+  else drawKeeper("idle",0);
+
+  // ball on spot until strike, then flying
+  if(G.state!=="title") drawBall(G.ballPos.x,G.ballPos.y,G.ballPos.r,G.spin);
+
+  // kicker (foreground) during ready/runup/strike
+  if(G.state==="ready"||G.state==="runup"||G.state==="strike"){
+    // run-up: move from bottom to plant beside ball
+    let p = G.state==="ready" ? 0 : Math.min(1, G.stateT/G.runupDur);
+    if(G.state==="strike") p=1;
+    const startY=168, plantY=138;
+    const fy=startY+(plantY-startY)*(G.state==="ready"?0:p);
+    const stride=(t/60);
+    const lean = POSE.lean * (G.state==="ready"?0.1: (0.3+0.7*p));
+    const backlift = POSE.backlift * (G.state==="ready"?0: p);
+    const headFake = POSE.headFake * (G.state==="ready"?0: p);
+    const plant = (G.state!=="ready" && p>0.82) || G.state==="strike";
+    const strike = G.state==="strike";
+    drawKicker(SPOT.x, fy, {lean,backlift,stride,plant,strike,headFake,num:"9"});
+  }
+
+  // confetti (win)
+  if(G.state==="over"){
+    G.confetti.forEach(c=>{ ctx.fillStyle=c.c; ctx.fillRect(c.x|0,c.y|0,c.s,c.s); });
+  }
+
+  // ---------- HUD ----------
+  drawText("SAVES", 4, 3, 1, PAL.dim);
+  drawText(String(G.saves), 4, 11, 1, PAL.green);
+  drawText("CONCEDED", W-4, 3, 1, PAL.dim, "right");
+  drawText(String(G.goals), W-4, 11, 1, PAL.red, "right");
+  // shot pips
+  const pipY=H-7;
+  for(let i=0;i<TOTAL;i++){
+    const px=6+i*7; const r=G.results[i];
+    ctx.fillStyle = r==="s"?PAL.green : r==="g"?PAL.red : "#2b3160";
+    ctx.fillRect(px,pipY,4,4);
+    ctx.fillStyle="rgba(0,0,0,.4)"; ctx.fillRect(px,pipY+3,4,1);
+  }
+  // shot counter + streak
+  if(G.state!=="title" && G.state!=="over"){
+    drawText("SHOT "+(Math.min(G.kick+1,TOTAL))+"/"+TOTAL, 112, 3, 1, PAL.white, "center");
+    if(G.best>0) drawText("STREAK "+G.best, 112, 11, 1, PAL.amber, "center");
+  }
+
+  // center flash message
+  if(G.flashMsg && (G.state==="ready"||G.state==="strike"||G.state==="flight"||G.state==="result")){
+    const big = (G.state==="result"||G.state==="flight")?3:2;
+    const blink=(G.state==="ready" && Math.floor(t/300)%2)?0:1;
+    if(blink){
+      // shadow
+      drawText(G.flashMsg, 112+1, 84+1, big, "rgba(0,0,0,.6)", "center");
+      drawText(G.flashMsg, 112, 84, big, G.flashCol, "center");
+    }
+  }
+  // aim hint during runup
+  if(G.state==="runup"){
+    drawText(G.chosen==null?"PICK YOUR DIVE":"LOCKED - CAN STILL CHANGE", 112, 96, 1,
+      G.chosen==null?PAL.cyan:PAL.amber, "center");
+  }
+
+  drawCRT();
+  ctx.restore();
+
+  // ---------- end screen (drawn over) ----------
+  if(G.state==="over"){
+    ctx.fillStyle="rgba(6,8,20,.72)"; ctx.fillRect(0,0,W,H);
+    const win=G.saves>G.goals, draw=G.saves===G.goals;
+    const title=win?"CLEAN SHEET HERO":draw?"EVEN CONTEST":"BEATEN THIS TIME";
+    const col=win?PAL.green:draw?PAL.amber:PAL.red;
+    drawText(title, 112, 46, 2, col, "center");
+    drawText(G.saves+" - "+G.goals, 112, 74, 3, PAL.white, "center");
+    drawText("SAVED "+G.saves+" OF "+TOTAL, 112, 104, 1, PAL.dim, "center");
+    drawText("BEST STREAK "+G.best, 112, 114, 1, PAL.amber, "center");
+    drawCRT();
+  }
+  if(G.state==="title"){
+    ctx.fillStyle="rgba(6,8,20,.55)"; ctx.fillRect(0,0,W,H);
+    drawText("SPOT KICK", 112, 40, 3, PAL.amber, "center");
+    drawText("KEEPER MODE", 112, 66, 2, PAL.cyan, "center");
+    drawText("READ HIS BODY. GUESS THE DIVE.", 112, 92, 1, PAL.white, "center");
+    drawText("WATCH THE HIPS, NOT THE HEAD.", 112, 104, 1, PAL.dim, "center");
+    drawCRT();
+  }
+}
+
+/* ============================ ZONE BUTTONS ============================ */
+const screen=document.getElementById("screen");
+const ovlStart=document.getElementById("ovlStart");
+const ovlEnd=document.getElementById("ovlEnd");
+const zbtns=[];
+ZONES.forEach((z,i)=>{
+  const b=document.createElement("button");
+  b.className="zbtn"; b.type="button";
+  b.style.left=(z.x/W*100)+"%"; b.style.top=(z.y/H*100)+"%";
+  b.style.width=(z.w/W*100)+"%"; b.style.height=(z.h/H*100)+"%";
+  b.setAttribute("aria-label","Dive "+({LH:"top left",LL:"bottom left",C:"centre",RH:"top right",RL:"bottom right"})[z.id]);
+  b.addEventListener("click",()=>commit(i));
+  screen.appendChild(b); zbtns.push(b);
+});
+function syncZoneBtns(){ zbtns.forEach((b,i)=>b.classList.toggle("pick", G.chosen===i)); }
+
+addEventListener("keydown",e=>{
+  const map={"1":0,"2":1,"3":2,"4":3,"5":4};
+  if(e.key in map){ commit(map[e.key]); e.preventDefault(); }
+});
+
+/* ============================ LOOP ============================ */
+let last=0, raf=null;
+function frame(ts){
+  if(!last) last=ts;
+  let dt=ts-last; last=ts; if(dt>60) dt=60;
+  update(dt);
+  raf=requestAnimationFrame(frame);
+}
+function startGame(){
+  G.saves=G.goals=G.streak=G.best=G.kick=0; G.results=[]; G.confetti=[];
+  ovlStart.classList.remove("show"); ovlEnd.classList.remove("show");
+  startKick();
+  if(!raf){ last=0; raf=requestAnimationFrame(frame); }
+}
+document.getElementById("btnStart").addEventListener("click",startGame);
+document.getElementById("btnAgain").addEventListener("click",()=>{ ovlEnd.classList.remove("show"); startGame(); });
+
+/* first paint + title */
+ovlStart.classList.add("show");
+render();
+
+/* ============================ DEBUG API (for verification) ============================ */
+window.PK={
+  G, ZONES,
+  setRNG:f=>{RNG=f;},
+  start:startGame,
+  commit,
+  adv:(ms,step)=>{ step=step||16; let n=Math.max(1,Math.round(ms/step)); for(let i=0;i<n;i++) update(step); },
+  setState,
+  forceTarget:z=>{ G.target=z; POSE=targetPose(); },
+  snap:()=>({state:G.state,kick:G.kick,saves:G.saves,goals:G.goals,streak:G.best,
+    chosen:G.chosen,target:G.target,verdict:G.verdict,results:G.results.join(""),inputOpen:G.inputOpen}),
+  resolveTest:(chosen,target,rng)=>{ // pure check
+    if(chosen===target) return "save";
+    if(chosen!=null && ADJ[chosen].includes(target)) return (rng!=null?rng:1)<0.15?"save":"goal";
+    return "goal";
+  }
+};
+})();
+</script>
+
+</body>
+</html>
